@@ -2018,7 +2018,14 @@ func (s *Server) prepareGeneration(
 	}, nil
 }
 
-var lightweightTitleRe = regexp.MustCompile(`(?i)\b(?:generate\s+a\s+(?:concise|short|brief)[,\s]+(?:single[- ]line\s+)?(?:task\s+|session\s+|chat\s+|conversation\s+)?title|write\s+a\s+(?:concise|short|brief)\s+(?:3[-–]6\s+word\s+)?title\s+for\s+this|summarize\s+this\s+(?:conversation|message|chat)\s+(?:in|into)\s+a\s+short\s+title)\b`)
+var lightweightTitleRe = regexp.MustCompile(`(?i)(?:\b(?:generate\s+a\s+(?:concise|short|brief)[,\s]+(?:single[- ]line\s+)?(?:task\s+|session\s+|chat\s+|conversation\s+)?title|write\s+a\s+(?:concise|short|brief)\s+(?:3[-–]6\s+word\s+)?title\s+for\s+this|summarize\s+this\s+(?:conversation|message|chat)\s+(?:in|into)\s+a\s+short\s+title)\b|you\s+name\s+conversations\b|reply\s+with\s+(?:only\s+)?(?:a|the)\s+title\b|name\s+the\s+conversation\b)`)
+
+// titleRequestMaxChars bounds the title-prompt sniff. Real client title prompts
+// are a few kilobytes of instructions wrapped around a short message; a normal
+// first turn can also be large, so this stays generous and the regexes below
+// carry the precision. An earlier 2000-byte cap silently missed OpenCode's
+// 2141-byte title prompt, which then became a visible, titled conversation.
+const titleRequestMaxChars = 20000
 
 func isLightweightTitleRequest(messages []map[string]any) bool {
 	if len(messages) == 0 || len(messages) > 4 {
@@ -2028,7 +2035,7 @@ func isLightweightTitleRequest(messages []map[string]any) bool {
 		if m == nil {
 			continue
 		}
-		if s, ok := m["content"].(string); ok && len(s) <= 2000 && lightweightTitleRe.MatchString(s) {
+		if s, ok := m["content"].(string); ok && len(s) <= titleRequestMaxChars && lightweightTitleRe.MatchString(s) {
 			return true
 		}
 	}
