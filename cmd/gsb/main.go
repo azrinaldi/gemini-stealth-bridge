@@ -408,8 +408,7 @@ func runImportCookie(cfg config.Config, acctName, rawVal, filePath string) error
 	return nil
 }
 
-func runInteractiveLogin(cfg config.Config, acctName, explicitDB string) error {
-	if !reSafeAccountName.MatchString(acctName) {
+func runInteractiveLogin(cfg config.Config, acctName, explicitDB string) error {	if !reSafeAccountName.MatchString(acctName) {
 		return fmt.Errorf("invalid account name %q (use 1-64 chars of A-Z a-z 0-9 . _ -)", acctName)
 	}
 	if explicitDB == "" {
@@ -421,7 +420,7 @@ func runInteractiveLogin(cfg config.Config, acctName, explicitDB string) error {
 		if bin := cookies.FindBrowserBinary(browser); bin != "" && (runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "") {
 			fmt.Printf("Launching isolated %s login window for %s (prevents cookie rotation conflicts with your main browser)...\n", filepath.Base(bin), acctName)
 			fmt.Println("Sign in to Google Gemini in the popup window. It will close automatically as soon as sign-in completes.")
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), loginWindowTimeout())
 			res, err := cookies.RunIsolatedBrowserLogin(ctx, bin)
 			cancel()
 			if err == nil && res != nil && res.CookieHeader != "" {
@@ -1002,4 +1001,18 @@ func isChromiumFamilyDB(dbPath string) bool {
 		}
 	}
 	return false
+}
+
+// loginWindowTimeout bounds how long the isolated sign-in window waits for the
+// user to authenticate. The upstream default of 5 minutes is unusable for a
+// remote operator driving the window over VNC or a phone browser, where the
+// Google sign-in flow (password, 2FA, device prompt) routinely takes longer.
+// BRIDGE_LOGIN_TIMEOUT_MIN overrides it; 0 or unset keeps 5 minutes.
+func loginWindowTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("BRIDGE_LOGIN_TIMEOUT_MIN")); raw != "" {
+		if mins, err := strconv.Atoi(raw); err == nil && mins > 0 {
+			return time.Duration(mins) * time.Minute
+		}
+	}
+	return 5 * time.Minute
 }
