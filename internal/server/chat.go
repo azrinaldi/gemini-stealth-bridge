@@ -1202,6 +1202,9 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 
 		if !opts.Temporary {
 			s.saveSessionContinuation(account.ID, mid, messages, toolsRaw, toolChoiceRaw, content, oaCalls, lastCID, lastRID, candidateID, lastContextToken)
+			if cfg.AutoTitle {
+				s.maybeAutoTitle(account, lastCID, messages)
+			}
 		}
 
 		if stream {

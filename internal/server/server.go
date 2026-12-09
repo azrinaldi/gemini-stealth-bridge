@@ -159,6 +159,12 @@ type Server struct {
 	modelsRefreshing  atomic.Bool
 	clientFactory     func(a *AccountState) UpstreamClient
 
+	// titledAt records when this process last named each conversation. The web
+	// app re-titles a conversation as turns arrive, so the name is re-asserted
+	// after every turn; this map only deduplicates concurrent attempts.
+	titledMu sync.Mutex
+	titledAt map[string]time.Time
+
 	// rotateMu guards the sticky rotation cursor used by the "rotate" strategy.
 	rotateMu     sync.Mutex
 	rotateCursor string
