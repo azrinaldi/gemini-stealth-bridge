@@ -1034,6 +1034,21 @@ func normalizeMessageForHash(m map[string]any) any {
 		text = strings.Join(parts, "\n")
 	}
 
+	// System and developer messages are instructions, and the whole prompt is
+	// re-sent on every request. Real clients refresh parts of them per turn -
+	// clock, working directory, git status, a step counter - so hashing the
+	// words would change every prefix hash on every turn and the cached
+	// continuation could never match. That surfaces as a new upstream
+	// conversation per message. Key on the role and ignore the volatile text:
+	// the instructions still reach the model, they just stop deciding which
+	// conversation we continue.
+	//
+	// The message stays in place, because the split index returned by
+	// HistoryHasher is a message index used elsewhere.
+	if role == "system" {
+		text = "\x00system\x00"
+	}
+
 	var normTools []map[string]any
 	if tcs, ok := m["tool_calls"].([]any); ok && len(tcs) > 0 {
 		for _, tcAny := range tcs {
