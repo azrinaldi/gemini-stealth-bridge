@@ -1068,6 +1068,12 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 				"gen_window_ms":      pt.GenWindowMs,
 				"frame_count":        pt.FrameCount,
 			})
+			// Every attempt and every other account has been exhausted. Only now
+			// does a substitution justify a cooldown, so one transient blip costs a
+			// retried call rather than a lockout that escalates on each repeat.
+			if errCode == "model_substitution" {
+				s.recordModelExhausted(account, model.ModelName)
+			}
 			if ctx.Err() == nil {
 				streamMu.Lock()
 				sendChatError(w, sent, runCheck)
@@ -1388,7 +1394,10 @@ func (s *Server) evaluateAttemptCompletion(
 		if servedName == "" {
 			servedName = servedID
 		}
-		s.recordModelExhausted(account, model.ModelName)
+		// The cooldown is armed at the terminal failure below, not here: a
+		// substitution is usually a capacity blip that the next attempt resolves,
+		// and arming it now locked the model out for a minute even when the retry
+		// then succeeded.
 		subErr := transport.NewUpstreamError(
 			fmt.Sprintf("quota exceeded: requested %s unavailable on account %s; served %s", mid, account.ID, servedName),
 			429,
