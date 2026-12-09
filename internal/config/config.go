@@ -35,6 +35,7 @@ type Config struct {
 	SearchTimeout           time.Duration
 	Temporary               bool
 	RejectDowngrade         bool
+	DebugSession            bool
 	LiveThoughts            bool
 	SessionCache            bool
 	KeepToolPreamble        bool
@@ -317,6 +318,7 @@ func FromEnv() *Config {
 		SearchTimeout:           time.Duration(lookupPositiveInt("BRIDGE_SEARCH_TIMEOUT_MS", 180000, 10000)) * time.Millisecond,
 		Temporary:               lookupBool("BRIDGE_TEMPORARY", false),
 		RejectDowngrade:         lookupBool("BRIDGE_REJECT_DOWNGRADE", true),
+		DebugSession:            lookupBool("BRIDGE_DEBUG_SESSION", false),
 		RejectLabelMismatch:     lookupBool("BRIDGE_REJECT_LABEL_MISMATCH", false),
 		LiveThoughts:            lookupBool("BRIDGE_LIVE_THOUGHTS", true),
 		SessionCache:            lookupBool("BRIDGE_SESSION_CACHE", true),

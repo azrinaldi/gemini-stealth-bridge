@@ -1064,6 +1064,13 @@ func (s *Server) hasSessionCacheHit(a *AccountState, modelName string, hasher *p
 			return true
 		}
 	}
+	// The client's tool set changes as MCP servers connect or agents are spawned;
+	// that must not look like a different conversation.
+	for split := hasher.Len() - 1; split >= 2; split-- {
+		if len(s.peekSessionCache(hasher.HashPrefixNoTools(a.ID, modelName, split))) > 0 {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1076,6 +1083,20 @@ func (s *Server) consumeSessionCacheForGeneration(accountID, modelName string, h
 	}
 	for split := hasher.Len() - 1; split >= 2; split-- {
 		key := hasher.HashPrefix(accountID, modelName, split)
+		if len(s.peekSessionCache(key)) == 0 {
+			continue
+		}
+		meta, ok := s.takeSessionCache(key)
+		if !ok {
+			return "", nil, 0
+		}
+		return key, meta, split
+	}
+	// Second pass: match on the dialogue alone. A tool set that changed between
+	// turns used to invalidate every stored key at once and start a new
+	// conversation.
+	for split := hasher.Len() - 1; split >= 2; split-- {
+		key := hasher.HashPrefixNoTools(accountID, modelName, split)
 		if len(s.peekSessionCache(key)) == 0 {
 			continue
 		}
@@ -1940,8 +1961,15 @@ func (s *Server) prepareGeneration(
 	if (effortVal == nil || effortVal == "") && inlineThink != "" {
 		effortVal = inlineThink
 	}
-	if !hasTools && (effortVal == nil || effortVal == "") && isLightweightTitleRequest(messages) {
-		effortVal = "low"
+	// A titling prompt is a titling prompt whether or not the client attaches a
+	// tool set, and whether or not it asks for an effort level. Requiring both to
+	// be absent let one through as a real conversation as soon as the client
+	// changed its tools, putting a sidebar entry whose only content was the
+	// instructions "You name conversations so the user can find them later...".
+	if isLightweightTitleRequest(messages) {
+		if effortVal == nil || effortVal == "" {
+			effortVal = "low"
+		}
 		tempReq = true
 	}
 	thinkLvl := gemini.ThinkingLevelForModel(effortVal, *model, strconv.Itoa(cfg.DefaultThinking))
@@ -1969,6 +1997,9 @@ func (s *Server) prepareGeneration(
 	cacheSplit := 0
 	if cfg.SessionCache && !opts.Temporary && hasher != nil {
 		selectedKey, cachedMeta, split := s.consumeSessionCacheForGeneration(account.ID, mid, hasher)
+		if cfg.DebugSession {
+			s.logSessionDebug(account.ID, mid, messages, toolsRaw, toolChoiceRaw, hasher, selectedKey != "", split)
+		}
 		if len(cachedMeta) > 0 {
 			opts.Metadata = cachedMeta
 			cacheKey = selectedKey
