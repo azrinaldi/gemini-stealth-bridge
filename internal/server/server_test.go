@@ -2266,6 +2266,9 @@ func TestSubstitutionDoesNotFailoverPinnedScope(t *testing.T) {
 	cfg.MaxAttempts = 3
 	cfg.MaxUpstreamAttempts = 3
 	cfg.RejectDowngrade = true
+	// A substitution is retried on the same account before failing; keep that
+	// retry instant so the test does not sleep.
+	cfg.SubstitutionRetryDelay = time.Nanosecond
 	srv := New(cfg)
 
 	var attempts atomic.Int32
@@ -2279,7 +2282,14 @@ func TestSubstitutionDoesNotFailoverPinnedScope(t *testing.T) {
 			return &gemini.StreamResponse{Status: 200}, nil
 		},
 	}
-	c2 := clientFromFrames([]gemini.Frame{makeFrame("must not run", "", true, testModel.ModelID)})
+	var failoverCalls atomic.Int32
+	c2 := &mockUpstream{
+		streamFn: func(ctx context.Context, prompt string, opts gemini.StreamOptions, onFrame func(update *gemini.LineParseResult) error) (*gemini.StreamResponse, error) {
+			failoverCalls.Add(1)
+			return clientFromFrames([]gemini.Frame{makeFrame("must not run", "", true, testModel.ModelID)}).
+				StreamGenerateLive(ctx, prompt, opts, onFrame)
+		},
+	}
 	a1 := &AccountState{ID: "acct1", Email: "1@e.com", Client: c1, Models: []gemini.ModelInfo{testModel}, ModelsAt: time.Now()}
 	a2 := &AccountState{ID: "acct2", Email: "2@e.com", Client: c2, Models: []gemini.ModelInfo{testModel}, ModelsAt: time.Now()}
 	srv.SetAccounts([]*AccountState{a1, a2})
@@ -2295,8 +2305,14 @@ func TestSubstitutionDoesNotFailoverPinnedScope(t *testing.T) {
 	if got := rec.Header().Get("X-GSB-Account"); got != "acct1" {
 		t.Fatalf("expected pinned account acct1, got %q", got)
 	}
-	if attempts.Load() != 1 {
-		t.Fatalf("expected acct1 upstream called once, got %d", attempts.Load())
+	// Pinned scope means the other account must never be used. It does not mean
+	// the same account cannot be retried: a substitution is usually a capacity
+	// blip, so the same account gets another attempt before the request fails.
+	if failoverCalls.Load() != 0 {
+		t.Fatalf("pinned scope failed over to acct2 %d time(s)", failoverCalls.Load())
+	}
+	if got := attempts.Load(); got < 1 || got > 3 {
+		t.Fatalf("expected 1-%d attempts on acct1, got %d", 3, got)
 	}
 }
 

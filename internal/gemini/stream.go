@@ -56,6 +56,20 @@ type StreamOptions struct {
 // caller until the transport gives up costs the whole request.
 const defaultNoFrameTimeout = 180 * time.Second
 
+// modelToolFlags maps a Gemini web model number to the value the web client
+// puts in inner[49]. 1 = 4 Hydrogen, 3 = 4 Neon, 6 = Auto, 8 = 4 Carbon.
+// On a signed-in PAID account the server expects 40 alongside a per-prompt
+// botguard token we cannot compute; without it Neon and Carbon answer with
+// "I'm having a hard time fulfilling your request." and Hydrogen/Auto stall for
+// 30-60s before failing. Hydrogen and Auto only need it on the standard tier:
+// asking for High reasoning already satisfies the server, and adding 40 there
+// silently downgrades the reply to the standard tier.
+var modelToolFlags = map[int]int{1: 40, 3: 40, 6: 40, 8: 40}
+
+// modelToolFlagStandardOnly lists the models whose flag must not be sent on a
+// thinking request, for the reason above.
+var modelToolFlagStandardOnly = map[int]bool{1: true, 6: true}
+
 // StreamResponse captures the final HTTP status, headers, and conversation state from StreamGenerateLive.
 type StreamResponse struct {
 	Status           int
@@ -347,6 +361,22 @@ func (ac *AccountClient) BuildInnerRequest(prompt string, opts StreamOptions) (i
 			inner[79] = opts.Model.ModelNumber
 		}
 		modelHeader = BuildModelHeader(*opts.Model, thinkLvl, fSid)
+	}
+
+	// Field 49 carries the web app's tool flag. For 4 Neon (model number 3) and
+	// 4 Carbon (8) the web client sends 40 alongside a per-prompt botguard token
+	// we cannot compute, so without it a signed-in paid account gets
+	// "I'm having a hard time fulfilling your request." (upstream_error_reply)
+	// or a stall before the first frame, while Hydrogen is unaffected.
+	// Same workaround as gemini-web2api-go and HanaokaYuzu/Gemini-API#385.
+	// Trade-off: it pins these two models to the standard tier, so a request
+	// that asked for High reasoning is served without it.
+	if num, ok := inner[79].(int); ok {
+		if flag, ok := modelToolFlags[num]; ok && inner[49] == nil {
+			if !modelToolFlagStandardOnly[num] || thinkLvl <= 1 {
+				inner[49] = flag
+			}
+		}
 	}
 
 	b, _ := json.Marshal(inner)
@@ -1055,4 +1085,16 @@ func noFrameStallError(timeout time.Duration, headers map[string]string) error {
 		headers,
 		nil,
 	)
+}
+
+// DeleteConversationAsync removes an upstream conversation without blocking the
+// caller. Used when a request failed after the conversation had already been
+// created: the chat holds nothing but an error turn, and leaving it behind fills
+// the sidebar with entries named after the harness prompt, because the web app
+// titles a conversation from its first message (the flattened prompt).
+func (ac *AccountClient) DeleteConversationAsync(cid string) {
+	if strings.TrimSpace(cid) == "" {
+		return
+	}
+	go ac.deleteConversationAsync(cid)
 }

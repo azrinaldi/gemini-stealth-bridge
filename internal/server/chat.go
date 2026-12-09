@@ -792,6 +792,7 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 					}
 					// Switching accounts is a pool-only operation and can only happen
 					// before any response bytes commit the current attempt.
+					switched := false
 					if scope.AccountID == "" {
 						if nextAcct, nextModel := s.pickFallbackAccount(accts, triedAccounts, originGroup, requested, hasher); nextAcct != nil && nextModel != nil {
 							triedAccounts[nextAcct.ID] = true
@@ -800,7 +801,34 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 							opts.Files = nil
 							curPrompt = fullPrompt
 							attachmentParts = fullAttachmentParts
+							switched = true
 							continue
+						}
+					}
+					// No other account can take it: single-account deployments, or a
+					// request pinned to one account. Upstream answered with a different
+					// model, which is usually a capacity blip rather than a spent limit,
+					// so spend one more attempt on the same account and model before
+					// failing and cooldowning the model. Without this, one transient
+					// substitution aborted the whole request even though the next call
+					// seconds later is normally served correctly.
+					if !switched && errCode == "model_substitution" && cfg.SubstitutionRetryDelay > 0 &&
+						attempt+1 < maxAttempts && upstreamCalls < maxUpstream && ctx.Err() == nil && !responseCommitted() {
+						wait := cfg.SubstitutionRetryDelay
+						if !retryDeadline.IsZero() && time.Now().Add(wait).After(retryDeadline) {
+							wait = 0
+						}
+						if wait >= 0 {
+							lastRetryReason = "model_substitution_retry"
+							if wait > 0 {
+								select {
+								case <-time.After(wait):
+								case <-ctx.Done():
+								}
+							}
+							if ctx.Err() == nil {
+								continue
+							}
 						}
 					}
 				}
@@ -1040,6 +1068,22 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 				"gen_window_ms":      pt.GenWindowMs,
 				"frame_count":        pt.FrameCount,
 			})
+			// Every attempt and every other account has been exhausted. Only now
+			// does a substitution justify a cooldown, so one transient blip costs a
+			// retried call rather than a lockout that escalates on each repeat.
+			if errCode == "model_substitution" {
+				s.recordModelExhausted(account, model.ModelName)
+			}
+			// The request failed after upstream had already created a conversation
+			// for it. That chat holds only the failed turn, and the web app has
+			// titled it from the flattened prompt, so it reads as "You are an AI
+			// agent..." in the sidebar. Delete it: only conversations this request
+			// created are candidates, never a continuation of an existing one.
+			if cacheKey == "" && lastCID != "" && discardableFailure(errCode) {
+				if c, ok := s.clientFor(account).(*gemini.AccountClient); ok && c != nil {
+					c.DeleteConversationAsync(lastCID)
+				}
+			}
 			if ctx.Err() == nil {
 				streamMu.Lock()
 				sendChatError(w, sent, runCheck)
@@ -1360,7 +1404,10 @@ func (s *Server) evaluateAttemptCompletion(
 		if servedName == "" {
 			servedName = servedID
 		}
-		s.recordModelExhausted(account, model.ModelName)
+		// The cooldown is armed at the terminal failure below, not here: a
+		// substitution is usually a capacity blip that the next attempt resolves,
+		// and arming it now locked the model out for a minute even when the retry
+		// then succeeded.
 		subErr := transport.NewUpstreamError(
 			fmt.Sprintf("quota exceeded: requested %s unavailable on account %s; served %s", mid, account.ID, servedName),
 			429,

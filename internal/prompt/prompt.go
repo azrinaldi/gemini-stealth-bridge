@@ -927,6 +927,9 @@ type HistoryHasher struct {
 	joinedMsgs []byte
 	endOffsets []int
 	footer     []byte
+	// footerNoTools is the same closing slot without the tool definitions, so a
+	// conversation is still recognised after the client's tool set changes.
+	footerNoTools []byte
 }
 
 // NewHistoryHasher constructs a reusable O(N) prefix hasher for a conversation history.
@@ -955,9 +958,10 @@ func NewHistoryHasher(messages []map[string]any, tools any, toolChoice any) *His
 	footer.WriteByte(']')
 
 	return &HistoryHasher{
-		joinedMsgs: joined.Bytes(),
-		endOffsets: endOffsets,
-		footer:     footer.Bytes(),
+		joinedMsgs:    joined.Bytes(),
+		endOffsets:    endOffsets,
+		footer:        footer.Bytes(),
+		footerNoTools: []byte("]]"),
 	}
 }
 
@@ -991,6 +995,43 @@ func (h *HistoryHasher) HashPrefix(accountID, modelID string, split int) string 
 	hasher.Write(h.footer)
 	var sum [sha256.Size]byte
 	return hex.EncodeToString(hasher.Sum(sum[:0]))
+}
+
+// HashPrefixNoTools is HashPrefix without the tool definitions in the footer.
+//
+// The client's tool set is not stable: tools appear and disappear as MCP servers
+// connect, as agents are spawned, or as the harness enables a capability. Tools
+// were part of every prefix hash, so a single change made every stored
+// continuation for a conversation unreachable at once and the next turn opened a
+// new upstream conversation. The dialogue identifies the conversation; the tool
+// set does not.
+func (h *HistoryHasher) HashPrefixNoTools(accountID, modelID string, split int) string {
+	if h == nil {
+		return ""
+	}
+	if split < 0 {
+		split = 0
+	} else if split >= len(h.endOffsets) {
+		split = len(h.endOffsets) - 1
+	}
+	ab, _ := json.Marshal(accountID)
+	mb, _ := json.Marshal(modelID)
+	hasher := sha256.New()
+	hasher.Write([]byte{'['})
+	hasher.Write(ab)
+	hasher.Write([]byte{','})
+	hasher.Write(mb)
+	hasher.Write([]byte{',', '['})
+	hasher.Write(h.joinedMsgs[:h.endOffsets[split]])
+	hasher.Write(h.footerNoTools)
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(hasher.Sum(sum[:0]))
+}
+
+// HashHistoryIgnoringTools hashes a full history without folding in the tool
+// definitions, matching HashPrefixNoTools.
+func HashHistoryIgnoringTools(accountID, modelID string, messages []map[string]any) string {
+	return NewHistoryHasher(messages, nil, nil).HashPrefixNoTools(accountID, modelID, len(messages))
 }
 
 // HashHistoryWithTools computes a deterministic SHA-256 hash over (accountID, modelID, messages, tools, toolChoice)
@@ -1032,6 +1073,21 @@ func normalizeMessageForHash(m map[string]any) any {
 			}
 		}
 		text = strings.Join(parts, "\n")
+	}
+
+	// System and developer messages are instructions, and the whole prompt is
+	// re-sent on every request. Real clients refresh parts of them per turn -
+	// clock, working directory, git status, a step counter - so hashing the
+	// words would change every prefix hash on every turn and the cached
+	// continuation could never match. That surfaces as a new upstream
+	// conversation per message. Key on the role and ignore the volatile text:
+	// the instructions still reach the model, they just stop deciding which
+	// conversation we continue.
+	//
+	// The message stays in place, because the split index returned by
+	// HistoryHasher is a message index used elsewhere.
+	if role == "system" {
+		text = "\x00system\x00"
 	}
 
 	var normTools []map[string]any

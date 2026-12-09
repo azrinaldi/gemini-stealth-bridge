@@ -1064,6 +1064,13 @@ func (s *Server) hasSessionCacheHit(a *AccountState, modelName string, hasher *p
 			return true
 		}
 	}
+	// The client's tool set changes as MCP servers connect or agents are spawned;
+	// that must not look like a different conversation.
+	for split := hasher.Len() - 1; split >= 2; split-- {
+		if len(s.peekSessionCache(hasher.HashPrefixNoTools(a.ID, modelName, split))) > 0 {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1076,6 +1083,20 @@ func (s *Server) consumeSessionCacheForGeneration(accountID, modelName string, h
 	}
 	for split := hasher.Len() - 1; split >= 2; split-- {
 		key := hasher.HashPrefix(accountID, modelName, split)
+		if len(s.peekSessionCache(key)) == 0 {
+			continue
+		}
+		meta, ok := s.takeSessionCache(key)
+		if !ok {
+			return "", nil, 0
+		}
+		return key, meta, split
+	}
+	// Second pass: match on the dialogue alone. A tool set that changed between
+	// turns used to invalidate every stored key at once and start a new
+	// conversation.
+	for split := hasher.Len() - 1; split >= 2; split-- {
+		key := hasher.HashPrefixNoTools(accountID, modelName, split)
 		if len(s.peekSessionCache(key)) == 0 {
 			continue
 		}
@@ -1940,8 +1961,15 @@ func (s *Server) prepareGeneration(
 	if (effortVal == nil || effortVal == "") && inlineThink != "" {
 		effortVal = inlineThink
 	}
-	if !hasTools && (effortVal == nil || effortVal == "") && isLightweightTitleRequest(messages) {
-		effortVal = "low"
+	// A titling prompt is a titling prompt whether or not the client attaches a
+	// tool set, and whether or not it asks for an effort level. Requiring both to
+	// be absent let one through as a real conversation as soon as the client
+	// changed its tools, putting a sidebar entry whose only content was the
+	// instructions "You name conversations so the user can find them later...".
+	if isLightweightTitleRequest(messages) {
+		if effortVal == nil || effortVal == "" {
+			effortVal = "low"
+		}
 		tempReq = true
 	}
 	thinkLvl := gemini.ThinkingLevelForModel(effortVal, *model, strconv.Itoa(cfg.DefaultThinking))
@@ -1969,6 +1997,9 @@ func (s *Server) prepareGeneration(
 	cacheSplit := 0
 	if cfg.SessionCache && !opts.Temporary && hasher != nil {
 		selectedKey, cachedMeta, split := s.consumeSessionCacheForGeneration(account.ID, mid, hasher)
+		if cfg.DebugSession {
+			s.logSessionDebug(account.ID, mid, messages, toolsRaw, toolChoiceRaw, hasher, selectedKey != "", split)
+		}
 		if len(cachedMeta) > 0 {
 			opts.Metadata = cachedMeta
 			cacheKey = selectedKey
@@ -2018,7 +2049,14 @@ func (s *Server) prepareGeneration(
 	}, nil
 }
 
-var lightweightTitleRe = regexp.MustCompile(`(?i)\b(?:generate\s+a\s+(?:concise|short|brief)[,\s]+(?:single[- ]line\s+)?(?:task\s+|session\s+|chat\s+|conversation\s+)?title|write\s+a\s+(?:concise|short|brief)\s+(?:3[-–]6\s+word\s+)?title\s+for\s+this|summarize\s+this\s+(?:conversation|message|chat)\s+(?:in|into)\s+a\s+short\s+title)\b`)
+var lightweightTitleRe = regexp.MustCompile(`(?i)(?:\b(?:generate\s+a\s+(?:concise|short|brief)[,\s]+(?:single[- ]line\s+)?(?:task\s+|session\s+|chat\s+|conversation\s+)?title|write\s+a\s+(?:concise|short|brief)\s+(?:3[-–]6\s+word\s+)?title\s+for\s+this|summarize\s+this\s+(?:conversation|message|chat)\s+(?:in|into)\s+a\s+short\s+title)\b|you\s+name\s+conversations\b|reply\s+with\s+(?:only\s+)?(?:a|the)\s+title\b|name\s+the\s+conversation\b)`)
+
+// titleRequestMaxChars bounds the title-prompt sniff. Real client title prompts
+// are a few kilobytes of instructions wrapped around a short message; a normal
+// first turn can also be large, so this stays generous and the regexes below
+// carry the precision. An earlier 2000-byte cap silently missed OpenCode's
+// 2141-byte title prompt, which then became a visible, titled conversation.
+const titleRequestMaxChars = 20000
 
 func isLightweightTitleRequest(messages []map[string]any) bool {
 	if len(messages) == 0 || len(messages) > 4 {
@@ -2028,7 +2066,7 @@ func isLightweightTitleRequest(messages []map[string]any) bool {
 		if m == nil {
 			continue
 		}
-		if s, ok := m["content"].(string); ok && len(s) <= 2000 && lightweightTitleRe.MatchString(s) {
+		if s, ok := m["content"].(string); ok && len(s) <= titleRequestMaxChars && lightweightTitleRe.MatchString(s) {
 			return true
 		}
 	}

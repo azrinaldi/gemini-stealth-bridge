@@ -320,8 +320,11 @@ func (s *Server) saveSessionContinuation(
 	nextHistory := make([]map[string]any, 0, len(messages)+1)
 	nextHistory = append(nextHistory, messages...)
 	nextHistory = append(nextHistory, replyMsg)
-	nextKey := prompt.HashHistoryWithTools(accountID, modelID, nextHistory, toolsRaw, toolChoiceRaw)
-	s.putSessionCache(nextKey, gemini.BuildContinuationMetadata(cid, rid, rcid, contextToken))
+	meta := gemini.BuildContinuationMetadata(cid, rid, rcid, contextToken)
+	s.putSessionCache(prompt.HashHistoryWithTools(accountID, modelID, nextHistory, toolsRaw, toolChoiceRaw), meta)
+	// Store the tool-independent key as well, so a later turn still finds this
+	// conversation after the client's tool set changes.
+	s.putSessionCache(prompt.HashHistoryIgnoringTools(accountID, modelID, nextHistory), meta)
 }
 
 func (s *Server) getUploadCache(key string) (gemini.UploadedFile, bool) {

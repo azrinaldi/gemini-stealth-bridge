@@ -35,6 +35,8 @@ type Config struct {
 	SearchTimeout           time.Duration
 	Temporary               bool
 	RejectDowngrade         bool
+	DebugSession            bool
+	SubstitutionRetryDelay  time.Duration
 	LiveThoughts            bool
 	SessionCache            bool
 	KeepToolPreamble        bool
@@ -317,6 +319,11 @@ func FromEnv() *Config {
 		SearchTimeout:           time.Duration(lookupPositiveInt("BRIDGE_SEARCH_TIMEOUT_MS", 180000, 10000)) * time.Millisecond,
 		Temporary:               lookupBool("BRIDGE_TEMPORARY", false),
 		RejectDowngrade:         lookupBool("BRIDGE_REJECT_DOWNGRADE", true),
+		DebugSession:            lookupBool("BRIDGE_DEBUG_SESSION", false),
+		// A substitution means upstream answered with a different model. It is
+		// usually transient, so one more attempt on the same account often lands on
+		// the requested model. 0 disables the retry.
+		SubstitutionRetryDelay: time.Duration(lookupClampInt("BRIDGE_SUBSTITUTION_RETRY_MS", 2000, 0, 30000)) * time.Millisecond,
 		RejectLabelMismatch:     lookupBool("BRIDGE_REJECT_LABEL_MISMATCH", false),
 		LiveThoughts:            lookupBool("BRIDGE_LIVE_THOUGHTS", true),
 		SessionCache:            lookupBool("BRIDGE_SESSION_CACHE", true),
