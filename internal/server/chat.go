@@ -792,6 +792,7 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 					}
 					// Switching accounts is a pool-only operation and can only happen
 					// before any response bytes commit the current attempt.
+					switched := false
 					if scope.AccountID == "" {
 						if nextAcct, nextModel := s.pickFallbackAccount(accts, triedAccounts, originGroup, requested, hasher); nextAcct != nil && nextModel != nil {
 							triedAccounts[nextAcct.ID] = true
@@ -800,7 +801,34 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 							opts.Files = nil
 							curPrompt = fullPrompt
 							attachmentParts = fullAttachmentParts
+							switched = true
 							continue
+						}
+					}
+					// No other account can take it: single-account deployments, or a
+					// request pinned to one account. Upstream answered with a different
+					// model, which is usually a capacity blip rather than a spent limit,
+					// so spend one more attempt on the same account and model before
+					// failing and cooldowning the model. Without this, one transient
+					// substitution aborted the whole request even though the next call
+					// seconds later is normally served correctly.
+					if !switched && errCode == "model_substitution" && cfg.SubstitutionRetryDelay > 0 &&
+						attempt+1 < maxAttempts && upstreamCalls < maxUpstream && ctx.Err() == nil && !responseCommitted() {
+						wait := cfg.SubstitutionRetryDelay
+						if !retryDeadline.IsZero() && time.Now().Add(wait).After(retryDeadline) {
+							wait = 0
+						}
+						if wait >= 0 {
+							lastRetryReason = "model_substitution_retry"
+							if wait > 0 {
+								select {
+								case <-time.After(wait):
+								case <-ctx.Done():
+								}
+							}
+							if ctx.Err() == nil {
+								continue
+							}
 						}
 					}
 				}
