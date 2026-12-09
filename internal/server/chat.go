@@ -1074,6 +1074,16 @@ func (s *Server) HandleChat(ctx context.Context, w http.ResponseWriter, body map
 			if errCode == "model_substitution" {
 				s.recordModelExhausted(account, model.ModelName)
 			}
+			// The request failed after upstream had already created a conversation
+			// for it. That chat holds only the failed turn, and the web app has
+			// titled it from the flattened prompt, so it reads as "You are an AI
+			// agent..." in the sidebar. Delete it: only conversations this request
+			// created are candidates, never a continuation of an existing one.
+			if cacheKey == "" && lastCID != "" && discardableFailure(errCode) {
+				if c, ok := s.clientFor(account).(*gemini.AccountClient); ok && c != nil {
+					c.DeleteConversationAsync(lastCID)
+				}
+			}
 			if ctx.Err() == nil {
 				streamMu.Lock()
 				sendChatError(w, sent, runCheck)
