@@ -34,6 +34,7 @@ type Config struct {
 	IncludeGrounding        bool
 	SearchTimeout           time.Duration
 	Temporary               bool
+	AutoTitle               bool
 	RejectDowngrade         bool
 	LiveThoughts            bool
 	SessionCache            bool
@@ -316,6 +317,7 @@ func FromEnv() *Config {
 		IncludeGrounding:        lookupBool("BRIDGE_INCLUDE_GROUNDING", true),
 		SearchTimeout:           time.Duration(lookupPositiveInt("BRIDGE_SEARCH_TIMEOUT_MS", 180000, 10000)) * time.Millisecond,
 		Temporary:               lookupBool("BRIDGE_TEMPORARY", false),
+		AutoTitle:               lookupBool("BRIDGE_AUTO_TITLE", false),
 		RejectDowngrade:         lookupBool("BRIDGE_REJECT_DOWNGRADE", true),
 		RejectLabelMismatch:     lookupBool("BRIDGE_REJECT_LABEL_MISMATCH", false),
 		LiveThoughts:            lookupBool("BRIDGE_LIVE_THOUGHTS", true),
